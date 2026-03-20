@@ -1,0 +1,1705 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<title>3D 워블러 피더 DEM 시뮬레이션</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{display:flex;flex-direction:column;align-items:center;background:#0d1117;color:#e0e0e0;padding:12px;font-family:'Segoe UI',sans-serif;gap:8px}
+  h3{color:#f1c40f;font-size:15px}
+  canvas{border-radius:6px;box-shadow:0 8px 32px rgba(0,0,0,0.9);display:block}
+  .measuring-cursor{cursor:crosshair!important}
+  .row{display:flex;gap:6px;background:#161b22;padding:8px 12px;border-radius:6px;border:1px solid #30363d;width:960px;align-items:center;flex-wrap:wrap}
+  .view-btn{background:#1f6feb;color:#fff;border:none;padding:5px 10px;border-radius:4px;font-size:12px;font-weight:bold;cursor:pointer}
+  .view-btn:hover{background:#388bfd}
+  .measure-btn.active{background:#d4a017;box-shadow:0 0 6px #f1c40f}
+  .export-btn{background:#6e40c9}
+  .pbtn{background:#0d9488;color:#fff;border:none;padding:5px 10px;border-radius:4px;font-size:12px;font-weight:bold;cursor:pointer}
+  .pbtn:hover{background:#14b8a6}
+  .pbtn.danger{background:#b91c1c}.pbtn.danger:hover{background:#dc2626}
+  label{font-size:12px;color:#8b949e;font-weight:bold}
+  input[type=range]{width:120px;cursor:pointer;accent-color:#f1c40f}
+  input[type=number]{width:60px;background:#161b22;color:#58a6ff;border:1px solid #30363d;border-radius:3px;text-align:center;font-size:12px;padding:2px}
+  select{background:#161b22;color:#e0e0e0;border:1px solid #30363d;border-radius:3px;padding:3px 6px;font-size:12px}
+  .canvas-container{position:relative;width:960px;height:460px;background:#000;border-radius:6px;overflow:hidden}
+  #measureInfo{position:absolute;top:10px;left:10px;background:rgba(0,0,0,0.85);border:1px solid #f1c40f;color:#f1c40f;padding:10px;border-radius:5px;font-size:13px;display:none;z-index:10}
+  .ctrls{display:grid;grid-template-columns:repeat(2,1fr);gap:8px 12px;background:#161b22;padding:12px 16px;border-radius:6px;width:960px;border:1px solid #30363d}
+  .ci{display:flex;flex-direction:column;gap:3px}
+  .ig{display:flex;align-items:center;gap:5px}
+  .fw{grid-column:span 2;display:flex;align-items:center;gap:8px}
+  .play-btn{background:#238636;color:#fff;border:none;padding:6px 16px;border-radius:4px;font-size:12px;font-weight:bold;cursor:pointer}
+  .play-btn:hover{background:#2ea043}
+  #colStatus{padding:4px 12px;border-radius:4px;font-weight:bold;font-size:12px}
+  #perfInfo{position:absolute;top:10px;right:10px;color:#8b949e;font-size:11px;background:rgba(0,0,0,0.6);padding:4px 8px;border-radius:4px}
+  .sep{color:#30363d;margin:0 4px}
+</style>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/exporters/STLExporter.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/cannon.js/0.6.2/cannon.min.js"></script>
+</head>
+<body>
+<h3>3D 워블러 피더 DEM 시뮬레이션 v2</h3>
+
+<!-- 카메라 -->
+<div class="row">
+  <span style="color:#fff;font-weight:bold;font-size:12px">카메라:</span>
+  <button class="view-btn" onclick="setView('iso')">등각</button>
+  <button class="view-btn" onclick="setView('top')">위</button>
+  <button class="view-btn" onclick="setView('front')">정면</button>
+  <button class="view-btn" onclick="setView('right')">우측</button>
+  <span class="sep">|</span>
+  <button class="view-btn measure-btn" id="toggleMeasureBtn">📐 측정 켜기</button>
+  <button class="view-btn" onclick="clearMeasurement()">측정 초기화</button>
+  <button class="view-btn export-btn" onclick="exportToSTL()">STL 내보내기</button>
+  <span class="sep">|</span>
+  <label style="color:#a78bfa;font-size:12px;font-weight:bold;cursor:pointer" title="STL 파일을 암석 모양으로 불러옵니다">
+    📦 암석 STL 불러오기
+    <input type="file" id="rockStlInput" accept=".stl" style="display:none" onchange="loadRockSTL(this)">
+  </label>
+  <span id="rockStlStatus" style="font-size:11px;color:#6ee7b7"></span>
+</div>
+
+<!-- 투입 제어 -->
+<div class="row">
+  <button class="pbtn" onclick="addParticles()">▶ 투입</button>
+  <button class="pbtn danger" onclick="clearParticles()">✕ 제거</button>
+  <button class="pbtn" onclick="toggleRotationDir()">⟳ 방향: <span id="rotDirText">역회전</span></button>
+  <span class="sep">|</span>
+  <label>투입 종류</label>
+  <select id="particleTypeSelect">
+    <option value="mix">혼합</option>
+    <option value="soil">토사만</option>
+    <option value="rock">암석만</option>
+    <option value="bolt">볼트 (M10~M30)</option>
+    <option value="rebar">철근 (φ20)</option>
+  </select>
+  <span class="sep">|</span>
+  <label>투입량</label>
+  <input type="range" id="soilCountSlider" min="10" max="500" step="10" value="150" oninput="document.getElementById('soilCountNum').value=this.value">
+  <input type="number" id="soilCountNum" value="150" style="width:55px">
+</div>
+
+<!-- 토사 / 암석 크기 독립 제어 -->
+<div class="row" id="sizeControlRow">
+  <span style="color:#f59e0b;font-weight:bold;font-size:12px">🟤 토사</span>
+  <label>최소(mm)</label>
+  <input type="range" id="soilMinSlider" min="1" max="100" step="1" value="5"  oninput="syncNum('soilMinSlider','soilMinNum')">
+  <input type="number" id="soilMinNum"  value="5"  style="width:50px" step="1" oninput="syncSlider('soilMinNum','soilMinSlider')">
+  <label>최대(mm)</label>
+  <input type="range" id="soilMaxSlider" min="1" max="200" step="1" value="30" oninput="syncNum('soilMaxSlider','soilMaxNum')">
+  <input type="number" id="soilMaxNum"  value="30" style="width:50px" step="1" oninput="syncSlider('soilMaxNum','soilMaxSlider')">
+  <label style="margin-left:4px">개수</label>
+  <input type="range" id="soilOnlyCountSlider" min="0" max="400" step="5" value="90" oninput="syncNum('soilOnlyCountSlider','soilOnlyCountNum')">
+  <input type="number" id="soilOnlyCountNum" value="90" style="width:50px">
+
+  <span class="sep">|</span>
+
+  <span style="color:#94a3b8;font-weight:bold;font-size:12px">🪨 암석</span>
+  <label>최소(mm)</label>
+  <input type="range" id="rockMinSlider" min="10" max="200" step="5" value="40" oninput="syncNum('rockMinSlider','rockMinNum')">
+  <input type="number" id="rockMinNum"  value="40" style="width:50px" step="5" oninput="syncSlider('rockMinNum','rockMinSlider')">
+  <label>최대(mm)</label>
+  <input type="range" id="rockMaxSlider" min="20" max="500" step="5" value="120" oninput="syncNum('rockMaxSlider','rockMaxNum')">
+  <input type="number" id="rockMaxNum"  value="120" style="width:50px" step="5" oninput="syncSlider('rockMaxNum','rockMaxSlider')">
+  <label style="margin-left:4px">개수</label>
+  <input type="range" id="rockOnlyCountSlider" min="0" max="400" step="5" value="60" oninput="syncNum('rockOnlyCountSlider','rockOnlyCountNum')">
+  <input type="number" id="rockOnlyCountNum" value="60" style="width:50px">
+</div>
+
+<!-- 크기/위치 -->
+<div class="row">
+  <label>투입 X</label>
+  <input type="range" id="dropXSlider" min="-1500" max="1500" value="100" oninput="syncNum('dropXSlider','dropXNum')">
+  <input type="number" id="dropXNum" value="100" oninput="syncSlider('dropXNum','dropXSlider')">
+  <label>높이</label>
+  <input type="range" id="dropHeightSlider" min="200" max="1500" value="350" oninput="syncNum('dropHeightSlider','dropHeightNum')">
+  <input type="number" id="dropHeightNum" value="350" oninput="syncSlider('dropHeightNum','dropHeightSlider')">
+  <span class="sep">|</span>
+  <label>흙:돌 비율 (혼합모드)</label>
+  <input type="range" id="soilRatioSlider" min="0" max="100" value="60" style="width:80px" oninput="document.getElementById('soilRatioNum').value=this.value">
+  <input type="number" id="soilRatioNum" value="60" style="width:45px" oninput="document.getElementById('soilRatioSlider').value=this.value">
+  <span style="font-size:11px;color:#8b949e">% 흙</span>
+</div>
+
+<!-- 3D 뷰 -->
+<div class="canvas-container">
+  <canvas id="simCanvas"></canvas>
+  <div id="measureInfo">
+    <strong style="color:#fff">📐 측정 결과</strong><br>
+    <span id="mDist">거리(둘레): 0.00 mm</span><br>
+    <span id="mArea">개구부 면적: 0.00 mm²</span>
+  </div>
+  <div id="perfInfo">입자: 0 | FPS: --</div>
+  <div id="separationInfo" style="position:absolute;left:10px;bottom:10px;background:rgba(0,0,0,0.82);border:1px solid #58a6ff;color:#dbeafe;padding:10px 12px;border-radius:6px;font-size:12px;line-height:1.55;min-width:220px">
+    <div style="font-weight:bold;color:#58a6ff">분리 결과</div>
+    <div>투입: <span id="totalCount">0</span></div>
+    <div>틈새 낙하: <span id="passedCount">0</span></div>
+    <div>끝단 배출: <span id="forwardCount">0</span></div>
+    <div>분리율: <span id="passRatio">0.0</span>%</div>
+  </div>
+</div>
+
+<!-- 기계 파라미터 -->
+<div class="ctrls">
+  <div class="fw">
+    <button id="playPauseBtn" class="play-btn">일시정지</button>
+    <span id="colStatus" style="background:#238636">안전 (SAFE)</span>
+  </div>
+  <div class="ci" style="grid-column:span 2;background:#0d1117;padding:8px;border-radius:4px;border:1px solid #f1c40f">
+    <label style="color:#f1c40f">▶ 핵심: 중심축 간격 X (mm)</label>
+    <div class="ig"><input type="range" id="spacingSlider" min="0" max="500" value="265"><input type="number" id="spacingNum" value="265"></div>
+  </div>
+  <div class="ci"><label>회전 속도 (RPM)</label><div class="ig"><input type="range" id="rpmSlider" min="0" max="120" value="60"><input type="number" id="rpmNum" value="60"></div></div>
+  <div class="ci"><label>경사각 (0~50°)</label><div class="ig"><input type="range" id="slopeSlider" min="0" max="50" value="0"><input type="number" id="slopeNum" value="0"></div></div>
+  <div class="ci"><label>팔각형 크기 (반경)</label><div class="ig"><input type="range" id="octSizeSlider" min="0" max="600" value="153"><input type="number" id="octSizeNum" value="153"></div></div>
+  <div class="ci"><label>장반경 (Major)</label><div class="ig"><input type="range" id="ellipseMajorSlider" min="0" max="300" value="109"><input type="number" id="ellipseMajorNum" value="109"></div></div>
+  <div class="ci"><label>단반경 (Minor)</label><div class="ig"><input type="range" id="ellipseMinorSlider" min="0" max="300" value="80"><input type="number" id="ellipseMinorNum" value="80"></div></div>
+  <div class="ci"><label>캠 개수 (축 당)</label><div class="ig"><input type="range" id="camsPerShaftSlider" min="1" max="20" value="8"><input type="number" id="camsPerShaftNum" value="8"></div></div>
+  <div class="ci"><label>캠 두께 (mm)</label><div class="ig"><input type="range" id="camThicknessSlider" min="10" max="200" value="40"><input type="number" id="camThicknessNum" value="40"></div></div>
+  <div class="ci"><label>캠 Z축 간격 (mm)</label><div class="ig"><input type="range" id="camSpacingZSlider" min="50" max="800" value="160"><input type="number" id="camSpacingZNum" value="160"></div></div>
+  <div class="ci"><label>샤프트 길이 (mm)</label><div class="ig"><input type="range" id="shaftLengthSlider" min="500" max="5000" step="100" value="1500"><input type="number" id="shaftLengthNum" value="1500"></div></div>
+  <div class="ci"><label>위상차 (각도)</label><div class="ig"><input type="range" id="phaseSlider" min="0" max="180" value="90"><input type="number" id="phaseNum" value="90"></div></div>
+  <div class="ci"><label>샤프트 총 개수</label><div class="ig"><input type="range" id="numShaftsSlider" min="2" max="15" value="7"><input type="number" id="numShaftsNum" value="7"></div></div>
+  <div class="ci"><label>지그재그 (%)</label><div class="ig"><input type="range" id="zigzagSlider" min="0" max="100" value="50"><input type="number" id="zigzagNum" value="50"></div></div>
+</div>
+
+<script>
+// ===== 유틸 =====
+function syncNum(sId,nId){document.getElementById(nId).value=document.getElementById(sId).value}
+function syncSlider(nId,sId){document.getElementById(sId).value=document.getElementById(nId).value}
+
+// ===== THREE.JS 초기화 (GPU 가속) =====
+const canvas = document.getElementById('simCanvas');
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0d1117);
+scene.fog = new THREE.FogExp2(0x0d1117, 0.00008);
+
+const camera = new THREE.PerspectiveCamera(45, 960/460, 1, 40000);
+
+// GPU 가속: powerPreference high-performance
+const renderer = new THREE.WebGLRenderer({
+  canvas, antialias:true,
+  powerPreference:'high-performance',
+  logarithmicDepthBuffer:false  // true면 오히려 느림
+});
+renderer.setSize(960, 460);
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5)); // 2는 과함
+renderer.shadowMap.enabled = false; // 입자 많을때 shadowMap은 성능 킬러
+renderer.physicallyCorrectLights = false;
+
+// GPU 정보 표시
+try{
+  const gl = canvas.getContext('webgl2') || canvas.getContext('webgl');
+  const ext = gl && gl.getExtension('WEBGL_debug_renderer_info');
+  const gpuName = ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : 'Unknown GPU';
+  const gpuVendor = ext ? gl.getParameter(ext.UNMASKED_VENDOR_WEBGL) : '';
+  const isHW = !/swiftshader|software|llvm/i.test(gpuName);
+  console.log('[GPU]', gpuVendor, gpuName);
+  document.addEventListener('DOMContentLoaded',()=>{});
+  window._gpuName = gpuName;
+  window._gpuHW = isHW;
+} catch(e){}
+
+const controls = new THREE.OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.dampingFactor = 0.08;
+
+// 조명
+const ambLight = new THREE.AmbientLight(0xffffff, 0.5);
+scene.add(ambLight);
+const dirLight = new THREE.DirectionalLight(0xffffff, 0.9);
+dirLight.position.set(2000,4000,2000);
+// shadowMap 비활성화 (성능)
+scene.add(dirLight);
+const fillLight = new THREE.DirectionalLight(0x4488ff, 0.3);
+fillLight.position.set(-2000,-1000,-2000);
+scene.add(fillLight);
+
+// ===== CANNON.JS 물리 =====
+const world = new CANNON.World();
+world.gravity.set(0, -9810, 0);
+world.broadphase = new CANNON.SAPBroadphase(world);
+world.solver.iterations = 20;
+world.allowSleep = true;          // ★ 정착 입자 sleep → 산 모양 자연 형성
+world.sleepSpeedLimit = 12;       // 12mm/s 이하면 sleep 후보
+world.sleepTimeLimit  = 0.5;      // 0.5초 유지 시 sleep
+world.defaultContactMaterial.restitution = 0.0;
+world.defaultContactMaterial.friction = 0.75;
+world.defaultContactMaterial.contactEquationStiffness = 5e6;
+world.defaultContactMaterial.contactEquationRelaxation = 5;
+
+// 물리 재질 정의
+const soilPhysMat  = new CANNON.Material('soil');
+const rockPhysMat  = new CANNON.Material('rock');
+const camPhysMat   = new CANNON.Material('cam');
+
+const soilCamContact = new CANNON.ContactMaterial(soilPhysMat, camPhysMat, {
+  restitution: 0.0, friction: 0.70,
+  contactEquationStiffness: 5e6, contactEquationRelaxation: 5
+});
+const rockCamContact = new CANNON.ContactMaterial(rockPhysMat, camPhysMat, {
+  restitution: 0.0, friction: 0.65,
+  contactEquationStiffness: 3e6, contactEquationRelaxation: 8  // 완화↑ = 충격 흡수↑
+});
+const soilSoilContact = new CANNON.ContactMaterial(soilPhysMat, soilPhysMat, {
+  restitution: 0.0, friction: 0.80,
+  contactEquationStiffness: 3e6, contactEquationRelaxation: 6
+});
+const rockRockContact = new CANNON.ContactMaterial(rockPhysMat, rockPhysMat, {
+  restitution: 0.0, friction: 0.70,
+  contactEquationStiffness: 2e6, contactEquationRelaxation: 9  // 암석끼리 충돌 = 즉시 멈춤
+});
+const soilRockContact = new CANNON.ContactMaterial(soilPhysMat, rockPhysMat, {
+  restitution: 0.0, friction: 0.75,
+  contactEquationStiffness: 3e6, contactEquationRelaxation: 7
+});
+world.addContactMaterial(soilCamContact);
+world.addContactMaterial(rockCamContact);
+world.addContactMaterial(soilSoilContact);
+world.addContactMaterial(rockRockContact);
+world.addContactMaterial(soilRockContact);
+
+// ===== 상태 =====
+let isRunning = true;
+let rotationDir = -1;
+let p = {spacingX:265,octRadius:153,ellipseMajor:109,ellipseMinor:80,
+         phaseDiffDeg:90,numShafts:7,zigzagPercent:50,slopeAngle:0,rpm:60,
+         camsPerShaft:8,camThickness:40,camSpacingZ:160,shaftLength:1500};
+
+let feederGroup = new THREE.Group(); scene.add(feederGroup);
+let rotatingAxes=[], collidableMeshes=[];
+let originalColors = new Map();
+let feederBodies=[];
+let wallBodies=[], wallMeshes=[];
+let catchFloorBody=null, catchFloorMesh=null;
+
+const shaftMat = new THREE.MeshPhongMaterial({color:0xf1c40f,specular:0x553300,shininess:70});
+const camMat   = new THREE.MeshPhongMaterial({color:0x2980b9,specular:0x003355,shininess:90});
+
+// 입자
+let particleGroup = new THREE.Group(); scene.add(particleGroup);
+let particleBodies=[], particleMeshes=[];
+let particleStates=[];
+let separationMarkers=[];
+
+// ===== 슈트 / 컨베이어 전역 =====
+let chuteGroup = new THREE.Group(); scene.add(chuteGroup);
+let chuteBodies=[];
+let conveyorGroup = new THREE.Group(); scene.add(conveyorGroup);
+let conveyorBodies=[];
+let conveyorBeltMeshes=[]; // 애니메이션용
+let conveyorDir = 1;       // +Z 방향 이송
+let containWallBodies=[], containWallMeshes=[];
+
+// 공유 머티리얼 (성능: 재질 재사용)
+const matSoil  = new THREE.MeshPhongMaterial({color:0x8B6534, specular:0x111100, shininess:8});
+const matRock  = new THREE.MeshPhongMaterial({color:0x607080, specular:0x222222, shininess:25});
+const matBolt  = new THREE.MeshPhongMaterial({color:0xb0b8c0, specular:0xaaaaaa, shininess:150});
+const matRebar = new THREE.MeshPhongMaterial({color:0xcc4400, specular:0x663300, shininess:60});
+const passedMatColor = 0xf97316;
+const forwardMatColor = 0x22c55e;
+
+// ===== 지오메트리 캐시 (같은 크기 재사용) =====
+const geoCache = new Map();
+function getCachedSphere(r){
+  const key='s'+r.toFixed(1);
+  if(!geoCache.has(key)) geoCache.set(key, new THREE.SphereGeometry(r, 7, 5)); // 세그먼트 절감
+  return geoCache.get(key);
+}
+function getCachedBox(w,h,d){
+  const key=`b${w.toFixed(0)}_${h.toFixed(0)}_${d.toFixed(0)}`;
+  if(!geoCache.has(key)) geoCache.set(key, new THREE.BoxGeometry(w,h,d));
+  return geoCache.get(key);
+}
+
+// ===== 측정 도구 =====
+const raycaster = new THREE.Raycaster();
+const mouse = new THREE.Vector2();
+let isMeasuring=false, measurePoints=[];
+let measureGroup=new THREE.Group(); scene.add(measureGroup);
+const toggleMeasureBtn=document.getElementById('toggleMeasureBtn');
+toggleMeasureBtn.addEventListener('click',()=>{
+  isMeasuring=!isMeasuring;
+  toggleMeasureBtn.classList.toggle('active',isMeasuring);
+  toggleMeasureBtn.textContent=isMeasuring?'📐 측정 끄기':'📐 측정 켜기';
+  canvas.classList.toggle('measuring-cursor',isMeasuring);
+  controls.enabled=!isMeasuring;
+});
+canvas.addEventListener('mousedown',e=>{
+  if(!isMeasuring)return;
+  const rect=canvas.getBoundingClientRect();
+  mouse.x=((e.clientX-rect.left)/rect.width)*2-1;
+  mouse.y=-((e.clientY-rect.top)/rect.height)*2+1;
+  raycaster.setFromCamera(mouse,camera);
+  const hits=raycaster.intersectObjects(collidableMeshes);
+  if(hits.length>0){measurePoints.push(hits[0].point);updateMeasureDisplay();}
+});
+window.clearMeasurement=()=>{measurePoints=[];updateMeasureDisplay()};
+function updateMeasureDisplay(){
+  while(measureGroup.children.length>0){const c=measureGroup.children[0];if(c.geometry)c.geometry.dispose();measureGroup.remove(c);}
+  const info=document.getElementById('measureInfo');
+  if(measurePoints.length===0){info.style.display='none';return;}
+  info.style.display='block';
+  const sm=new THREE.MeshBasicMaterial({color:0xf1c40f});
+  measurePoints.forEach(pt=>{const sp=new THREE.Mesh(new THREE.SphereGeometry(15,8,8),sm);sp.position.copy(pt);measureGroup.add(sp);});
+  const lm=new THREE.LineBasicMaterial({color:0xf1c40f});
+  measureGroup.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(measurePoints),lm));
+  let dist=0;
+  for(let i=0;i<measurePoints.length-1;i++)dist+=measurePoints[i].distanceTo(measurePoints[i+1]);
+  if(measurePoints.length>=3)dist+=measurePoints[measurePoints.length-1].distanceTo(measurePoints[0]);
+  document.getElementById('mDist').textContent=`거리(둘레): ${dist.toFixed(2)} mm`;
+  document.getElementById('mArea').textContent=measurePoints.length>=3?`개구부 면적: ${calcArea().toFixed(2)} mm²`:`개구부 면적: 측정 중...`;
+}
+function calcArea(){
+  let area=0;const vA=new THREE.Vector3(),vB=new THREE.Vector3(),cross=new THREE.Vector3();
+  for(let i=1;i<measurePoints.length-1;i++){vA.subVectors(measurePoints[i],measurePoints[0]);vB.subVectors(measurePoints[i+1],measurePoints[0]);cross.crossVectors(vA,vB);area+=cross.length()*0.5;}
+  return area;
+}
+
+// ===== 간섭 감지 =====
+function getMeshRadius(m){return m.userData.type==='shaft'?Math.max(p.ellipseMajor,p.ellipseMinor):p.octRadius;}
+function overlapZ(a,b){
+  const wA=a.getWorldPosition(new THREE.Vector3()),wB=b.getWorldPosition(new THREE.Vector3());
+  const hA=(a.userData.type==='shaft')?p.shaftLength/2:p.camThickness/2;
+  const hB=(b.userData.type==='shaft')?p.shaftLength/2:p.camThickness/2;
+  return Math.abs(wA.z-wB.z)<(hA+hB);
+}
+function overlapXY(a,b){
+  const wA=a.getWorldPosition(new THREE.Vector3()),wB=b.getWorldPosition(new THREE.Vector3());
+  const dx=wA.x-wB.x,dy=wA.y-wB.y;
+  return Math.sqrt(dx*dx+dy*dy)<(getMeshRadius(a)+getMeshRadius(b));
+}
+// 매 프레임 간섭 체크는 비용이 크므로 5프레임마다 실행
+let interferenceFrame=0;
+function highlightInterference(){
+  interferenceFrame++;
+  if(interferenceFrame%5!==0)return;
+  feederGroup.updateMatrixWorld(true);
+  const colliding=new Set();
+  for(let i=0;i<collidableMeshes.length;i++){
+    const mA=collidableMeshes[i];
+    for(let j=i+1;j<collidableMeshes.length;j++){
+      const mB=collidableMeshes[j];
+      if(mA.parent.userData.id===mB.parent.userData.id)continue;
+      if(overlapXY(mA,mB)&&overlapZ(mA,mB)){colliding.add(mA);colliding.add(mB);}
+    }
+  }
+  collidableMeshes.forEach(m=>{if(originalColors.has(m))m.material.color.setHex(originalColors.get(m));});
+  colliding.forEach(m=>m.material.color.setHex(0xff2222));
+  const st=document.getElementById('colStatus');
+  st.textContent=colliding.size?'간섭 발생 (DANGER)':'안전 (SAFE)';
+  st.style.background=colliding.size?'#b91c1c':'#238636';
+}
+
+// ===== STL =====
+window.exportToSTL=function(){
+  const exp=new THREE.STLExporter();
+  const blob=new Blob([exp.parse(feederGroup)],{type:'text/plain'});
+  const a=document.createElement('a');a.href=URL.createObjectURL(blob);
+  a.download=`WobblerFeeder_${Date.now()}.stl`;a.click();
+};
+
+// ===== 피더 재구축 =====
+function safeCleanup(){
+  feederBodies.forEach(fb=>world.removeBody(fb.body));feederBodies=[];
+  wallBodies.forEach(b=>world.removeBody(b));wallBodies=[];
+  wallMeshes.forEach(m=>{if(m.geometry)m.geometry.dispose();feederGroup.remove(m);});wallMeshes=[];
+  // 슈트/컨베이어/격벽 정리
+  chuteBodies.forEach(b=>world.removeBody(b));chuteBodies=[];
+  while(chuteGroup.children.length>0){const c=chuteGroup.children[0];if(c.geometry)c.geometry.dispose();chuteGroup.remove(c);}
+  conveyorBodies.forEach(b=>world.removeBody(b));conveyorBodies=[];
+  conveyorBeltMeshes=[];
+  while(conveyorGroup.children.length>0){const c=conveyorGroup.children[0];if(c.geometry)c.geometry.dispose();conveyorGroup.remove(c);}
+  containWallBodies.forEach(b=>world.removeBody(b));containWallBodies=[];
+  containWallMeshes.forEach(m=>{if(m.geometry)m.geometry.dispose();scene.remove(m);});containWallMeshes=[];
+  if(catchFloorBody){world.removeBody(catchFloorBody);catchFloorBody=null;}
+  if(catchFloorMesh){
+    if(catchFloorMesh.geometry) catchFloorMesh.geometry.dispose();
+    if(catchFloorMesh.material) catchFloorMesh.material.dispose();
+    scene.remove(catchFloorMesh);
+    catchFloorMesh=null;
+  }
+  clearSeparationMarkers();
+  while(feederGroup.children.length>0){
+    const c=feederGroup.children[0];if(c.geometry)c.geometry.dispose();feederGroup.remove(c);
+  }
+  rotatingAxes=[];collidableMeshes=[];originalColors.clear();
+}
+function rebuildFeeder(){
+  safeCleanup();
+  const ellipseShape=new THREE.Shape();
+  ellipseShape.absellipse(0,0,p.ellipseMajor||120,p.ellipseMinor||80,0,Math.PI*2,false,0);
+  const shaftGeom=new THREE.ExtrudeGeometry(ellipseShape,{depth:p.shaftLength,bevelEnabled:false,curveSegments:20});
+  shaftGeom.translate(0,0,-p.shaftLength/2);
+
+  const octShape=new THREE.Shape();
+  for(let i=0;i<8;i++){const t=i*Math.PI/4;if(i===0)octShape.moveTo(p.octRadius*Math.cos(t),p.octRadius*Math.sin(t));else octShape.lineTo(p.octRadius*Math.cos(t),p.octRadius*Math.sin(t));}
+  octShape.closePath();
+  const camGeom=new THREE.ExtrudeGeometry(octShape,{depth:p.camThickness,bevelEnabled:true,bevelSize:2,bevelThickness:2,curveSegments:8});
+  camGeom.translate(0,0,-p.camThickness/2);
+
+  for(let i=0;i<p.numShafts;i++){
+    const ag=new THREE.Group();ag.userData.id=i;
+    const sm=new THREE.Mesh(shaftGeom.clone(),shaftMat.clone());
+    sm.userData={type:'shaft',length:p.shaftLength};
+    sm.receiveShadow=true;sm.castShadow=true;
+    ag.add(sm);collidableMeshes.push(sm);originalColors.set(sm,0xf1c40f);
+
+    const offsetZ=(i%2===1)?p.camSpacingZ*(p.zigzagPercent/100):0;
+    const startZ=-(p.camsPerShaft-1)*p.camSpacingZ/2+offsetZ;
+    for(let j=0;j<p.camsPerShaft;j++){
+      const cm=new THREE.Mesh(camGeom.clone(),camMat.clone());
+      cm.position.z=startZ+j*p.camSpacingZ;cm.rotation.z=Math.PI/2;
+      cm.userData={type:'cam',radius:p.octRadius,thickness:p.camThickness};
+      cm.castShadow=true;cm.receiveShadow=true;
+      ag.add(cm);collidableMeshes.push(cm);originalColors.set(cm,0x2980b9);
+    }
+    ag.position.x=i*p.spacingX;
+    ag.rotation.z=i*(p.phaseDiffDeg*Math.PI/180);
+    rotatingAxes.push(ag);feederGroup.add(ag);
+  }
+  feederGroup.rotation.z=-p.slopeAngle*Math.PI/180;
+  addFeederBodies();
+  addWalls();
+  addSeparationMarkers();
+  addCatchFloor();
+  addChuteAndConveyor();   // ★ 슈트 + 컨베이어
+  addContainmentWalls();   // ★ 토사 격벽
+  rehomeCollectedParticles();
+}
+
+// ===== 양쪽 벽 (샤프트 Z방향 끝) =====
+function addWalls(){
+  // 기존 벽 제거
+  wallBodies.forEach(b=>world.removeBody(b));
+  wallBodies=[];
+  wallMeshes.forEach(m=>{if(m.geometry)m.geometry.dispose();feederGroup.remove(m);});
+  wallMeshes=[];
+
+  const W = p.numShafts * p.spacingX + p.octRadius*2; // 폭
+  // ★ 벽 높이: 피더 상단(octRadius*2)부터 catchFloor(y=-2000) 아래까지
+  const wallTop   = p.octRadius * 2;          // 피더 위쪽 여유
+  const wallBottom = 2150;                     // catchFloor(2000) + 여유
+  const H = wallTop + wallBottom;              // 전체 높이
+  const wallCenterY = wallTop/2 - wallBottom/2; // 로컬 Y 중심
+  const T = 20;                                // 두께
+  const halfL = p.shaftLength*0.5 + p.camSpacingZ*0.3; // Z 위치
+
+  const wallMat = new THREE.MeshPhongMaterial({
+    color:0x445566, transparent:true, opacity:0.35, side:THREE.DoubleSide
+  });
+
+  [-1,1].forEach(side=>{
+    // Three.js 시각적 벽
+    const geo = new THREE.BoxGeometry(W, H, T);
+    const mesh = new THREE.Mesh(geo, wallMat.clone());
+    mesh.position.set(W*0.5 - p.octRadius, wallCenterY, side*halfL);
+    feederGroup.add(mesh);
+    wallMeshes.push(mesh);
+
+    // Cannon 물리 벽
+    const shape = new CANNON.Box(new CANNON.Vec3(W*0.5, H*0.5, T*0.5));
+    const body  = new CANNON.Body({mass:0, shape,
+      material: camPhysMat,
+      type: CANNON.Body.STATIC
+    });
+    // 벽은 feederGroup 로컬이 아닌 월드 좌표 필요 → mesh 월드 위치로
+    mesh.getWorldPosition(new THREE.Vector3()); // force update
+    feederGroup.updateMatrixWorld(true);
+    const wp = new THREE.Vector3();
+    const wq = new THREE.Quaternion();
+    mesh.getWorldPosition(wp);
+    mesh.getWorldQuaternion(wq);
+    body.position.set(wp.x,wp.y,wp.z);
+    body.quaternion.set(wq.x,wq.y,wq.z,wq.w);
+    world.addBody(body);
+    wallBodies.push(body);
+  });
+
+  // ★ 양쪽 X방향 벽 (시작단 + 끝단)
+  // 진행방향: rotationDir=-1 → +X방향, rotationDir=1 → -X방향
+  const flowSignX = rotationDir === -1 ? 1 : -1;
+  // 시작단: 진행방향의 반대쪽 끝
+  const startWallX = flowSignX > 0 ? -p.octRadius * 1.1 : (p.numShafts - 1) * p.spacingX + p.octRadius * 1.1;
+  // 끝단(출구): 진행방향 쪽 — 여기는 열어두되 높이 낮은 턱만 설치
+  const exitWallX  = flowSignX > 0 ? (p.numShafts - 1) * p.spacingX + p.octRadius * 1.1 : -p.octRadius * 1.1;
+
+  const sideWallDepth = p.shaftLength + p.camSpacingZ * 2;
+
+  // 시작단 벽: 완전 막음 (높이 H 전체)
+  function addSideWall(localX, wallH, wallCY){
+    const geo = new THREE.BoxGeometry(T, wallH, sideWallDepth);
+    const m   = new THREE.Mesh(geo, wallMat.clone());
+    m.position.set(localX, wallCY, 0);
+    feederGroup.add(m); wallMeshes.push(m);
+    feederGroup.updateMatrixWorld(true);
+    const wp = new THREE.Vector3(), wq = new THREE.Quaternion();
+    m.getWorldPosition(wp); m.getWorldQuaternion(wq);
+    const body = new CANNON.Body({
+      mass:0,
+      shape: new CANNON.Box(new CANNON.Vec3(T*0.5, wallH*0.5, sideWallDepth*0.5)),
+      material: camPhysMat,
+      type: CANNON.Body.STATIC
+    });
+    body.position.set(wp.x, wp.y, wp.z);
+    body.quaternion.set(wq.x, wq.y, wq.z, wq.w);
+    world.addBody(body); wallBodies.push(body);
+  }
+
+  addSideWall(startWallX, H, wallCenterY);  // 시작단만: 바닥까지 완전 차단 (출구 벽 없음)
+}
+
+function clearSeparationMarkers(){
+  separationMarkers.forEach(obj=>{
+    if(obj.geometry) obj.geometry.dispose();
+    if(obj.material) obj.material.dispose();
+    feederGroup.remove(obj);
+  });
+  separationMarkers = [];
+}
+
+function addSeparationMarkers(){
+  clearSeparationMarkers();
+
+  const width = Math.max((p.numShafts-1)*p.spacingX + p.octRadius*2, p.spacingX*2);
+  const centerX = ((p.numShafts-1)*p.spacingX) * 0.5;
+  const passY = -(Math.max(p.octRadius, p.ellipseMajor, p.ellipseMinor) + 1000);
+  const forwardSignX = rotationDir === -1 ? 1 : -1;
+  const endX = forwardSignX > 0 ? ((p.numShafts-1) * p.spacingX + p.octRadius * 0.9) : (-p.octRadius * 0.9);
+
+  const passGeo = new THREE.BoxGeometry(width, 14, Math.max(p.shaftLength - p.camSpacingZ * 0.3, p.camSpacingZ));
+  const passMat = new THREE.MeshBasicMaterial({color:0xf97316, transparent:true, opacity:0.28});
+  const passMesh = new THREE.Mesh(passGeo, passMat);
+  passMesh.position.set(centerX, passY, 0);
+  feederGroup.add(passMesh);
+  separationMarkers.push(passMesh);
+
+  const endGeo = new THREE.BoxGeometry(24, p.octRadius * 2.8, p.shaftLength - p.camSpacingZ * 0.4);
+  const endMat = new THREE.MeshBasicMaterial({color:0x22c55e, transparent:true, opacity:0.22});
+  const endMesh = new THREE.Mesh(endGeo, endMat);
+  endMesh.position.set(endX, p.octRadius * 0.7, 0);
+  feederGroup.add(endMesh);
+  separationMarkers.push(endMesh);
+}
+
+function addCatchFloor(){
+  const flowSignX = rotationDir === -1 ? 1 : -1;
+  // 컨베이어/호퍼까지 커버: 슈트 2400 + 컨베이어 1600 + 호퍼 700 = ~4800 추가
+  const extraX     = 5500;
+  const feederSpan = (p.numShafts-1)*p.spacingX;
+  const floorWidth = Math.max(feederSpan + p.octRadius*10 + extraX, 14000);
+  const floorDepth = Math.max(p.shaftLength + p.camSpacingZ*8, 8000);
+  const floorThickness = 400;
+  const floorY = -2100;
+  // 중심: 피더 중심에서 출구방향으로 편심
+  const floorX = feederSpan*0.5 + flowSignX*extraX*0.3;
+
+  const geo = new THREE.BoxGeometry(floorWidth, floorThickness, floorDepth);
+  const mat = new THREE.MeshPhongMaterial({color:0x3f2a18, transparent:true, opacity:0.75, shininess:10});
+  catchFloorMesh = new THREE.Mesh(geo, mat);
+  catchFloorMesh.position.set(floorX, floorY, 0);
+  scene.add(catchFloorMesh);
+
+  catchFloorBody = new CANNON.Body({
+    mass:0,
+    shape:new CANNON.Box(new CANNON.Vec3(floorWidth*0.5, floorThickness*0.5, floorDepth*0.5)),
+    material:camPhysMat, type:CANNON.Body.STATIC
+  });
+  catchFloorBody.position.set(floorX, floorY, 0);
+  world.addBody(catchFloorBody);
+}
+
+// ===== 슈트 + 경사 컨베이어 + 호퍼 =====
+function addChuteAndConveyor(){
+  feederGroup.updateMatrixWorld(true);
+  const flowSignX = rotationDir === -1 ? 1 : -1;
+
+  // ── 슈트 시작: 마지막 샤프트 중심 하단
+  const lastShaftLocalX = flowSignX > 0 ? (p.numShafts-1)*p.spacingX : 0;
+  const sw = new THREE.Vector3(lastShaftLocalX, -(p.octRadius+15), 0)
+               .applyMatrix4(feederGroup.matrixWorld);
+  const startX = sw.x, startY = sw.y;
+
+  // ── 슈트: 피더 하단에서 45도로 짧게 하강 (catchFloor 위 충분히)
+  const chuteLen  = p.shaftLength * 1.05;
+  const chuteW = 50, chuteH = 280, chuteAngle = Math.PI/4;
+  const chuteRunX = 600;
+  const chuteCX   = startX + flowSignX*chuteRunX*0.5;
+  const chuteCY   = startY - chuteRunX*0.5;
+  const chuteEndX = startX + flowSignX*chuteRunX;
+  const chuteEndY = startY - chuteRunX;  // startY - 600
+  const slantLen  = chuteRunX*Math.SQRT2;
+
+  const steelMat  = new THREE.MeshPhongMaterial({color:0x8a7a6a,specular:0x332211,shininess:45});
+  const steelDark = new THREE.MeshPhongMaterial({color:0x4a3828,shininess:20});
+  const frameMat  = new THREE.MeshPhongMaterial({color:0x3a3a4a,shininess:50});
+  const beltMat   = new THREE.MeshPhongMaterial({color:0x111111,specular:0x222222,shininess:30});
+  const rollerMat = new THREE.MeshPhongMaterial({color:0x888899,shininess:80});
+
+  // 슈트 바닥판
+  const pm = new THREE.Mesh(new THREE.BoxGeometry(slantLen,chuteW,chuteLen), steelMat);
+  pm.position.set(chuteCX, chuteCY, 0);
+  pm.rotation.z = flowSignX>0 ? -chuteAngle : chuteAngle;
+  chuteGroup.add(pm);
+
+  // 슈트 사이드 가드
+  [-1,1].forEach(s=>{
+    const gm = new THREE.Mesh(new THREE.BoxGeometry(slantLen,chuteH,chuteW), steelDark.clone());
+    gm.position.set(chuteCX, chuteCY+chuteH*0.35, s*chuteLen*0.5);
+    gm.rotation.z = pm.rotation.z;
+    chuteGroup.add(gm);
+  });
+
+  const cq = new CANNON.Quaternion();
+  cq.setFromAxisAngle(new CANNON.Vec3(0,0,1), pm.rotation.z);
+  const cb = new CANNON.Body({mass:0,material:camPhysMat,type:CANNON.Body.STATIC});
+  cb.addShape(new CANNON.Box(new CANNON.Vec3(slantLen*0.5,chuteW*0.5,chuteLen*0.5)));
+  cb.position.set(chuteCX,chuteCY,0); cb.quaternion.copy(cq);
+  world.addBody(cb); chuteBodies.push(cb);
+
+  [-1,1].forEach(s=>{
+    const gb=new CANNON.Body({mass:0,material:camPhysMat,type:CANNON.Body.STATIC});
+    gb.addShape(new CANNON.Box(new CANNON.Vec3(slantLen*0.5,chuteH*0.5,chuteW*0.5)));
+    gb.position.set(chuteCX,chuteCY+chuteH*0.35,s*chuteLen*0.5);
+    gb.quaternion.copy(cq); world.addBody(gb); chuteBodies.push(gb);
+  });
+
+  // ── 수평 컨베이어 (슈트 끝 → 앞으로 수평 이송, 낮은 위치)
+  const convLen   = chuteLen;
+  const convH = 70, beltH = 15;
+  // catchFloor 윗면 바로 위에 위치
+  const floorSurfY = -2100 + 200 + convH*0.5 + beltH;
+  const convRise  = 0;        // 수평 (상승 없음)
+  const convRunX  = 2600;     // 수평 2600mm
+  const convAngle = 0;        // 수평
+
+  const cvStartX = chuteEndX + flowSignX*40;
+  const cvStartY = floorSurfY;             // ★ 바닥 가까이, 낮은 위치
+  const cvEndX   = cvStartX + flowSignX*convRunX;
+  const cvEndY   = cvStartY;              // 수평이므로 동일
+  const cvCX     = (cvStartX+cvEndX)*0.5;
+  const cvCY     = cvStartY;
+  const cvSlant  = convRunX;              // 수평이면 슬랜트=수평거리
+  const cvRotZ   = 0;                     // 회전 없음
+
+  // 벨트 표면 Y (컨베이어 위쪽 면)
+  const beltSurfCY = cvCY + convH*0.5 + beltH*0.5;
+
+  // 컨베이어 프레임
+  const fmesh = new THREE.Mesh(new THREE.BoxGeometry(cvSlant,convH,convLen), frameMat);
+  fmesh.position.set(cvCX,cvCY,0); fmesh.rotation.z=cvRotZ;
+  conveyorGroup.add(fmesh);
+
+  // 벨트
+  const bmesh = new THREE.Mesh(new THREE.BoxGeometry(cvSlant-20,beltH,convLen-20), beltMat);
+  bmesh.position.set(cvCX,beltSurfCY,0); bmesh.rotation.z=cvRotZ;
+  conveyorGroup.add(bmesh);
+  conveyorBeltMeshes.push({mesh:bmesh,dir:flowSignX,rotZ:cvRotZ,slant:cvSlant,
+    cvCX, cvCY:beltSurfCY, isSurface:true});
+
+  // 줄무늬
+  const stripeMat2=new THREE.MeshBasicMaterial({color:0x2a2a2a});
+  for(let s=0;s<16;s++){
+    const sm2=new THREE.Mesh(new THREE.BoxGeometry(24,beltH+2,convLen-30), stripeMat2.clone());
+    const lx0 = -cvSlant*0.5 + cvSlant*s/16 + cvSlant/32;
+    const wx = cvCX + lx0*Math.cos(cvRotZ);
+    const wy = beltSurfCY + lx0*Math.sin(cvRotZ);
+    sm2.position.set(wx,wy,0); sm2.rotation.z=cvRotZ;
+    sm2.userData._lx0=lx0; sm2.userData._cvCX=cvCX;
+    sm2.userData._beltY=beltSurfCY; sm2.userData._cvRotZ=cvRotZ;
+    sm2.userData._cvSlant=cvSlant;
+    conveyorGroup.add(sm2);
+    conveyorBeltMeshes.push({mesh:sm2,dir:flowSignX,isStripe:true,rotZ:cvRotZ,
+      slant:cvSlant,cvCX,cvCY:beltSurfCY});
+  }
+
+  // 롤러
+  [-0.5,0.5].forEach(s=>{
+    const lx=s*cvSlant;
+    const rx=cvCX+lx*Math.cos(cvRotZ), ry=cvCY+lx*Math.sin(cvRotZ);
+    const rm=new THREE.Mesh(new THREE.CylinderGeometry(convH*0.5,convH*0.5,convLen,16),rollerMat.clone());
+    rm.position.set(rx,ry,0); rm.rotation.x=Math.PI/2;
+    conveyorGroup.add(rm);
+  });
+
+  // Z측면 가드
+  const cwMat=new THREE.MeshPhongMaterial({color:0x4a5566,transparent:true,opacity:0.8});
+  [-1,1].forEach(s=>{
+    const wm=new THREE.Mesh(new THREE.BoxGeometry(cvSlant+convH,convH*2,26),cwMat.clone());
+    wm.position.set(cvCX,cvCY+convH*0.5,s*(convLen*0.5+13)); wm.rotation.z=cvRotZ;
+    conveyorGroup.add(wm);
+    const wb=new CANNON.Body({mass:0,
+      shape:new CANNON.Box(new CANNON.Vec3((cvSlant+convH)*0.5,convH,13)),
+      material:camPhysMat,type:CANNON.Body.STATIC});
+    wb.position.set(cvCX,cvCY+convH*0.5,s*(convLen*0.5+13));
+    const wq=new CANNON.Quaternion(); wq.setFromAxisAngle(new CANNON.Vec3(0,0,1),cvRotZ);
+    wb.quaternion.copy(wq); world.addBody(wb); conveyorBodies.push(wb);
+  });
+
+  // Cannon 컨베이어 표면
+  const csq=new CANNON.Quaternion(); csq.setFromAxisAngle(new CANNON.Vec3(0,0,1),cvRotZ);
+  const cs=new CANNON.Body({mass:0,
+    shape:new CANNON.Box(new CANNON.Vec3(cvSlant*0.5,(convH+beltH)*0.5,convLen*0.5)),
+    material:camPhysMat,type:CANNON.Body.STATIC});
+  cs.position.set(cvCX,cvCY,0); cs.quaternion.copy(csq);
+  world.addBody(cs); conveyorBodies.push(cs);
+
+  // 지지 다리 (하단 시작점)
+  const legH = Math.abs(cvStartY) + convH + 80;
+  const lg=new THREE.Mesh(new THREE.BoxGeometry(60,legH,60),frameMat.clone());
+  lg.position.set(cvStartX, -legH*0.5, 0); conveyorGroup.add(lg);
+
+  // ── 호퍼 (컨베이어 끝 아래 — 암석이 컨베이어 끝에서 떨어져 담김)
+  const hopX  = cvEndX + flowSignX*60;
+  const hopH_val = 800;
+  // 호퍼 상단이 컨베이어 벨트 바로 아래에 오도록
+  const hopTopY = beltSurfCY - beltH*0.5 - 20;
+  const hopY  = hopTopY - hopH_val;    // 호퍼 바닥 Y
+  const hopW=800, hopD=convLen*0.98, hopH=hopH_val, hopT=30;
+  const hopMat = new THREE.MeshPhongMaterial({color:0xd4a850,specular:0x442200,shininess:40});
+  const hopDark= new THREE.MeshPhongMaterial({color:0x8a5c28,shininess:20});
+
+  // 앞뒤 벽
+  [-1,1].forEach(s=>{
+    const wm=new THREE.Mesh(new THREE.BoxGeometry(hopW+hopT*2,hopH,hopT),hopMat.clone());
+    wm.position.set(hopX+flowSignX*hopW*0.5, hopY+hopH*0.5, s*(hopD*0.5+hopT*0.5));
+    chuteGroup.add(wm);
+    const hb=new CANNON.Body({mass:0,
+      shape:new CANNON.Box(new CANNON.Vec3((hopW+hopT*2)*0.5,hopH*0.5,hopT*0.5)),
+      material:camPhysMat,type:CANNON.Body.STATIC});
+    hb.position.set(wm.position.x,wm.position.y,wm.position.z);
+    world.addBody(hb); chuteBodies.push(hb);
+  });
+  // 좌우 벽
+  [0,1].forEach(s=>{
+    const ox=hopX+flowSignX*hopW*s;
+    const wm2=new THREE.Mesh(new THREE.BoxGeometry(hopT,hopH,hopD+hopT*2),hopMat.clone());
+    wm2.position.set(ox,hopY+hopH*0.5,0); chuteGroup.add(wm2);
+    const hb2=new CANNON.Body({mass:0,
+      shape:new CANNON.Box(new CANNON.Vec3(hopT*0.5,hopH*0.5,(hopD+hopT*2)*0.5)),
+      material:camPhysMat,type:CANNON.Body.STATIC});
+    hb2.position.set(ox,hopY+hopH*0.5,0); world.addBody(hb2); chuteBodies.push(hb2);
+  });
+  // 바닥판
+  const bfloor=new THREE.Mesh(new THREE.BoxGeometry(hopW,hopT,hopD),hopDark.clone());
+  bfloor.position.set(hopX+flowSignX*hopW*0.5, hopY, 0); chuteGroup.add(bfloor);
+  const bfb=new CANNON.Body({mass:0,
+    shape:new CANNON.Box(new CANNON.Vec3(hopW*0.5,hopT*0.5,hopD*0.5)),
+    material:camPhysMat,type:CANNON.Body.STATIC});
+  bfb.position.set(hopX+flowSignX*hopW*0.5,hopY,0); world.addBody(bfb); chuteBodies.push(bfb);
+
+  // 테두리
+  const rim=new THREE.LineSegments(
+    new THREE.EdgesGeometry(new THREE.BoxGeometry(hopW+hopT,hopH,hopD+hopT)),
+    new THREE.LineBasicMaterial({color:0xf1c40f}));
+  rim.position.set(hopX+flowSignX*hopW*0.5, hopY+hopH*0.5, 0); chuteGroup.add(rim);
+
+  // 호퍼 지지 다리 (바닥까지)
+  const hopLegH = Math.abs(hopY) + 60;
+  [-0.38,0.38].forEach(s=>{
+    const lm=new THREE.Mesh(new THREE.BoxGeometry(55,hopLegH,55),frameMat.clone());
+    lm.position.set(hopX+flowSignX*hopW*s, hopY - hopLegH*0.5, 0); chuteGroup.add(lm);
+  });
+
+  // 컨베이어 스트라이프 localX 초기화
+  conveyorBeltMeshes.forEach(o=>{
+    if(o.isStripe && o.mesh.userData._lx0!==undefined)
+      o._lx = o.mesh.userData._lx0;
+  });
+}
+// ===== 토사 격벽 (catchFloor 위, 피더 정하단 전체를 감싸는 벽) =====
+function addContainmentWalls(){
+  if(!catchFloorBody) return;
+
+  const floorTop = catchFloorBody.position.y + catchFloorBody.shapes[0].halfExtents.y;
+  const floorW   = catchFloorBody.shapes[0].halfExtents.x * 2;
+  const floorD   = catchFloorBody.shapes[0].halfExtents.z * 2;
+  const floorCX  = catchFloorBody.position.x;
+  const wallH    = 2300; // 피더 상단까지 충분히
+  const wallT    = 40;
+  const wallCY   = floorTop + wallH * 0.5;
+
+  // 출구방향은 슈트 폭만큼 열어두고 나머지는 막음
+  const flowSignX   = rotationDir === -1 ? 1 : -1;
+  const feederMaxX  = (p.numShafts - 1) * p.spacingX;
+  const feederCX    = feederMaxX * 0.5;
+
+  const contMat = new THREE.MeshPhongMaterial({
+    color:0x2a3a4a, transparent:true, opacity:0.55, side:THREE.DoubleSide
+  });
+
+  function addContWall(wx, wy, wz, hw, hh, hd, isScene=true){
+    const geo = new THREE.BoxGeometry(hw*2, hh*2, hd*2);
+    const m   = new THREE.Mesh(geo, contMat.clone());
+    m.position.set(wx, wy, wz);
+    scene.add(m); containWallMeshes.push(m);
+    const body = new CANNON.Body({mass:0,
+      shape:new CANNON.Box(new CANNON.Vec3(hw, hh, hd)),
+      material:camPhysMat, type:CANNON.Body.STATIC});
+    body.position.set(wx, wy, wz);
+    world.addBody(body); containWallBodies.push(body);
+  }
+
+  // Z방향 앞뒤 벽 (전체 너비)
+  addContWall(floorCX, wallCY, -(floorD*0.5+wallT*0.5), floorW*0.5+wallT, wallH*0.5, wallT*0.5);
+  addContWall(floorCX, wallCY,  (floorD*0.5+wallT*0.5), floorW*0.5+wallT, wallH*0.5, wallT*0.5);
+
+  // X방향 시작단 벽 (출구 반대쪽, 완전 막음)
+  const startX = flowSignX > 0 ? floorCX - floorW*0.5 - wallT*0.5 : floorCX + floorW*0.5 + wallT*0.5;
+  addContWall(startX, wallCY, 0, wallT*0.5, wallH*0.5, floorD*0.5+wallT);
+
+  // X방향 출구단 벽: 슈트 아래는 열어두고(컨베이어 부분), 위만 막음
+  // 피더 높이 이상만 막음 (슈트/컨베이어 높이 이하는 개방)
+  const exitX2 = flowSignX > 0 ? floorCX + floorW*0.5 + wallT*0.5 : floorCX - floorW*0.5 - wallT*0.5;
+  addContWall(exitX2, wallCY, 0, wallT*0.5, wallH*0.5, floorD*0.5+wallT);
+}
+
+// ★ 판정된 입자: 텔레포트 없음, 물리만 조정해서 자연 낙하
+function releaseParticle(index){
+  const pb = particleBodies[index];
+  const state = particleStates[index];
+  if(!pb || !state || state.released) return;
+  state.released = true;
+  // ★ 끝단 배출 시 수평 속도 대폭 감속 (팍 튀어나가는 것 방지)
+  pb.velocity.x *= 0.25;
+  pb.velocity.z *= 0.25;
+  if(pb.velocity.y > 50) pb.velocity.y = 50;
+  pb.linearDamping  = 0.40;
+  pb.angularDamping = 0.55;
+  pb.allowSleep     = true;
+  pb.sleepSpeedLimit = 12;
+  pb.sleepTimeLimit  = 0.5;
+}
+
+function rehomeCollectedParticles(){
+  for(let i=0;i<particleStates.length;i++){
+    const st = particleStates[i];
+    if(st && (st.cls==='passed'||st.cls==='forward') && !st.released) releaseParticle(i);
+  }
+}
+function addFeederBodies(){
+  collidableMeshes.forEach(mesh=>{
+    let shape;
+    if(mesh.userData.type==='shaft')
+      shape=new CANNON.Cylinder(p.ellipseMajor,p.ellipseMajor,mesh.userData.length,12);
+    else
+      shape=new CANNON.Cylinder(mesh.userData.radius,mesh.userData.radius,mesh.userData.thickness,8);
+
+    // KINEMATIC body로 접촉면 속도를 전달해야 입자가 회전 방향으로 따라온다.
+    const body = new CANNON.Body({mass:0, shape, material:camPhysMat});
+    body.type = CANNON.Body.KINEMATIC;
+    body.collisionResponse = true;
+    const wp=new THREE.Vector3(), wq=new THREE.Quaternion();
+    mesh.getWorldPosition(wp); mesh.getWorldQuaternion(wq);
+    body.position.set(wp.x,wp.y,wp.z);
+    body.quaternion.set(wq.x,wq.y,wq.z,wq.w);
+    body.velocity.set(0,0,0);
+    body.angularVelocity.set(0,0,0);
+    world.addBody(body);
+    feederBodies.push({body, mesh});
+  });
+}
+
+// ===== 지오메트리 생성 =====
+
+// 사용자 STL 암석 지오메트리 캐시
+let _userRockGeos = [];   // STL 로드 후 여기에 저장
+let _userRockMat  = null;
+
+// 사실적인 암석 — 다면체 컨벡스헐 스타일, 날카로운 모서리 + 평탄한 면
+function makeRockGeometry(r){
+  // 암석 타입: 0=괴상(blocky), 1=납작(flat), 2=길쭉(elongated)
+  const rockType = Math.floor(Math.random()*3);
+  const scaleX = rockType===2 ? 0.55+Math.random()*0.25 : 0.78+Math.random()*0.28;
+  const scaleY = rockType===1 ? 0.42+Math.random()*0.22 : 0.72+Math.random()*0.30;
+  const scaleZ = rockType===2 ? 1.15+Math.random()*0.45 : 0.80+Math.random()*0.28;
+
+  // Voronoi 폴리헤드론: 피보나치 구 위 12~18개 면
+  const numFaces = 12 + Math.floor(Math.random()*7);
+  const dirs=[], faceR=[];
+  for(let i=0;i<numFaces;i++){
+    const phi   = Math.acos(1-2*(i+0.5)/numFaces);
+    const theta = Math.PI*(1+Math.sqrt(5))*(i+0.5);
+    dirs.push(new THREE.Vector3(
+      Math.sin(phi)*Math.cos(theta)*scaleX,
+      Math.cos(phi)*scaleY,
+      Math.sin(phi)*Math.sin(theta)*scaleZ
+    ).normalize());
+    faceR.push(r*(0.68+Math.random()*0.38));
+  }
+
+  // 고밀도 구로 시작해서 각 꼭짓점을 가장 가까운 면으로 스냅
+  const geo = new THREE.SphereGeometry(r, 18, 13);
+  const pos = geo.attributes.position;
+
+  for(let i=0;i<pos.count;i++){
+    const v = new THREE.Vector3(pos.getX(i), pos.getY(i), pos.getZ(i)).normalize();
+    // 가장 가까운 면 방향 찾기
+    let bestDot=-Infinity, bestIdx=0;
+    for(let d=0;d<dirs.length;d++){
+      const dot=v.dot(dirs[d]);
+      if(dot>bestDot){bestDot=dot;bestIdx=d;}
+    }
+    // 면에 강하게 스냅 → 평탄한 면 + 날카로운 모서리
+    const snapStr = 0.70+Math.random()*0.22;
+    const snapped = dirs[bestIdx].clone().multiplyScalar(faceR[bestIdx]);
+    const raw     = v.clone().multiplyScalar(r*(0.65+Math.random()*0.35));
+    const result  = raw.lerp(snapped, snapStr);
+    // 전체 형상에 타입별 스케일 적용
+    result.x *= scaleX; result.y *= scaleY; result.z *= scaleZ;
+    pos.setXYZ(i, result.x, result.y, result.z);
+  }
+  pos.needsUpdate=true;
+  geo.computeVertexNormals();
+  return geo;
+}
+
+// 납작한 흙덩이 — 눌린 구 + 표면 굴곡
+function makeSoilGeometry(r){
+  // 흙은 납작하고 불규칙: scaleY 0.4~0.65로 눌림
+  const flatY = 0.4 + Math.random()*0.25;
+  const geo = new THREE.SphereGeometry(r, 7, 6);
+  const pos = geo.attributes.position;
+  for(let i=0; i<pos.count; i++){
+    const ox=pos.getX(i), oy=pos.getY(i), oz=pos.getZ(i);
+    // Y축 납작하게 + 표면 불규칙
+    const noiseX = 1 + (Math.random()-0.5)*0.4;
+    const noiseZ = 1 + (Math.random()-0.5)*0.4;
+    const noiseY = flatY + (Math.random()-0.5)*0.15;
+    pos.setXYZ(i, ox*noiseX, oy*noiseY, oz*noiseZ);
+  }
+  pos.needsUpdate=true;
+  geo.computeVertexNormals();
+  return geo;
+}
+
+// 볼트 지오메트리 (육각 헤드 + 원통 샤프트)
+function makeBoltGeometry(diamMM){
+  const r=diamMM/2;
+  const group=new THREE.Group();
+  // 헤드: 육각 기둥
+  const hexShape=new THREE.Shape();
+  for(let i=0;i<6;i++){const t=i*Math.PI/3;if(i===0)hexShape.moveTo(r*1.8*Math.cos(t),r*1.8*Math.sin(t));else hexShape.lineTo(r*1.8*Math.cos(t),r*1.8*Math.sin(t));}
+  hexShape.closePath();
+  const headGeo=new THREE.ExtrudeGeometry(hexShape,{depth:r*1.2,bevelEnabled:false});
+  const headMesh=new THREE.Mesh(headGeo,matBolt.clone());
+  headMesh.position.y=0;
+  // 샤프트: 원통
+  const shaftGeo=new THREE.CylinderGeometry(r*0.9,r*0.9,diamMM*4,8);
+  const shaftMesh=new THREE.Mesh(shaftGeo,matBolt.clone());
+  shaftMesh.position.y=-diamMM*2;
+  group.add(headMesh);group.add(shaftMesh);
+  return group;
+}
+
+// 철근 지오메트리 (비정형 구부러진 원통)
+function makeRebarGeometry(){
+  const r=10; // φ20 반경
+  const points=[];
+  const len=200+Math.random()*300;
+  const segments=8;
+  for(let i=0;i<=segments;i++){
+    const t=i/segments;
+    points.push(new THREE.Vector3(
+      (Math.random()-0.5)*r*3,
+      t*len-(len/2),
+      (Math.random()-0.5)*r*3
+    ));
+  }
+  const curve=new THREE.CatmullRomCurve3(points);
+  const geo=new THREE.TubeGeometry(curve,12,r,6,false);
+  return geo;
+}
+
+const _worldToLocalMat = new THREE.Matrix4();
+const _localParticlePos = new THREE.Vector3();
+
+function classifyParticles(){
+  const n = particleBodies.length;
+  if(n===0){
+    ['totalCount','passedCount','forwardCount'].forEach(id=>document.getElementById(id).textContent='0');
+    document.getElementById('passRatio').textContent='0.0'; return;
+  }
+
+  feederGroup.updateMatrixWorld(true);
+  _worldToLocalMat.copy(feederGroup.matrixWorld).invert();
+
+  const maxX = (p.numShafts-1)*p.spacingX + p.octRadius;
+  const minX = -p.octRadius;
+  const halfZ = p.shaftLength*0.5;
+  const passY = -(Math.max(p.octRadius,p.ellipseMajor,p.ellipseMinor)+800);
+  const forwardSignX = rotationDir===-1?1:-1;
+  const endX = forwardSignX>0 ? (p.numShafts-1)*p.spacingX+p.octRadius*0.4 : -p.octRadius*0.4;
+  const sideMargin = p.octRadius*1.2;
+  const endBandZ = halfZ - p.camSpacingZ*0.2;
+
+  let passed=0, forwarded=0;
+
+  for(let i=0;i<n;i++){
+    const pb = particleBodies[i];
+    const mesh = particleMeshes[i];
+    const state = particleStates[i] || (particleStates[i]=makeParticleState());
+
+    // 이미 판정된 입자
+    if(state.cls==='passed'){
+      passed++;
+      if(mesh && !mesh.isGroup && mesh.material) mesh.material.color.setHex(passedMatColor);
+      continue;
+    }
+    if(state.cls==='forward'){
+      forwarded++;
+      if(mesh && !mesh.isGroup && mesh.material) mesh.material.color.setHex(forwardMatColor);
+      continue;
+    }
+
+    // 잠든 입자 건너뜀
+    if(pb.sleepState===CANNON.Body.SLEEPING) continue;
+
+    _localParticlePos.set(pb.position.x, pb.position.y, pb.position.z).applyMatrix4(_worldToLocalMat);
+    const localGap = getGapAt(_localParticlePos.x, _localParticlePos.z);
+    const diam = getParticleNominalRadius(pb)*2;
+    const inW = _localParticlePos.x >= minX-sideMargin && _localParticlePos.x <= maxX+sideMargin;
+    const inL = Math.abs(_localParticlePos.z) <= halfZ+p.camSpacingZ;
+
+    // ─ 틈새 낙하 판정
+    if(inW && inL && _localParticlePos.y < passY && diam <= localGap*0.97){
+      state.cls = 'passed'; passed++;
+      releaseParticle(i);
+      if(mesh && !mesh.isGroup && mesh.material) mesh.material.color.setHex(passedMatColor);
+      continue;
+    }
+
+    // ─ 끝단 배출 판정
+    if(Math.abs(_localParticlePos.z) < endBandZ &&
+       _localParticlePos.y > -p.octRadius*0.5 &&
+       _localParticlePos.y < p.octRadius*2.5 &&
+       forwardSignX*_localParticlePos.x > forwardSignX*endX){
+      state.cls = 'forward'; forwarded++;
+      releaseParticle(i);
+      if(mesh && !mesh.isGroup && mesh.material) mesh.material.color.setHex(forwardMatColor);
+      continue;
+    }
+
+    // ─ Stuck 감지: 피더 위에서 너무 오래 정체 → 살짝 밀어줌
+    const spd = Math.sqrt(pb.velocity.x**2+pb.velocity.y**2+pb.velocity.z**2);
+    if(inW && inL && spd < 80){
+      state.stuckTimer++;
+    } else {
+      state.stuckTimer = 0;
+    }
+    if(state.stuckTimer > 180){ // ~3초
+      // 진행방향으로 작은 충격만 (텔레포트 없음)
+      const fs = rotationDir===-1?1:-1;
+      pb.velocity.x += fs*120;
+      pb.velocity.y -= 80;
+      pb.angularVelocity.set(0,0,0);
+      state.stuckTimer = 0;
+    }
+  }
+
+  const total = n;
+  document.getElementById('totalCount').textContent = String(total);
+  document.getElementById('passedCount').textContent = String(passed);
+  document.getElementById('forwardCount').textContent = String(forwarded);
+  document.getElementById('passRatio').textContent = total ? ((passed/total)*100).toFixed(1) : '0.0';
+}
+
+// releaseHangingParticles 제거: preventOversizeDrop + classifyParticles stuckTimer로 대체
+
+// ===== 입자 투입 =====
+window.addParticles=function(){
+  const type    = document.getElementById('particleTypeSelect').value;
+  const dX      = parseFloat(document.getElementById('dropXNum').value)||100;
+  const dH      = parseFloat(document.getElementById('dropHeightNum').value)||350;
+
+  // ── 토사 파라미터
+  const soilMinR  = Math.max(0.5, parseFloat(document.getElementById('soilMinNum').value)||5);
+  const soilMaxR  = Math.max(soilMinR, parseFloat(document.getElementById('soilMaxNum').value)||30);
+  const soilCount = type==='rock'?0 : type==='soil'
+    ? (parseInt(document.getElementById('soilCountNum').value)||150)
+    : (parseInt(document.getElementById('soilOnlyCountNum').value)||90);
+
+  // ── 암석 파라미터
+  const rockMinR  = Math.max(1, parseFloat(document.getElementById('rockMinNum').value)||40);
+  const rockMaxR  = Math.max(rockMinR, parseFloat(document.getElementById('rockMaxNum').value)||120);
+  const rockCount = type==='soil'?0 : type==='rock'
+    ? (parseInt(document.getElementById('soilCountNum').value)||150)
+    : (parseInt(document.getElementById('rockOnlyCountNum').value)||60);
+
+  // 볼트/철근은 기존 로직 유지
+  const boltRebarCount = (type==='bolt'||type==='rebar')
+    ? (parseInt(document.getElementById('soilCountNum').value)||150) : 0;
+
+  const widthMin = 30;
+  const widthMax = (p.numShafts-1)*p.spacingX + 30;
+  const halfLength = p.shaftLength*0.5;
+  const wallInsetZ = Math.max(p.camSpacingZ*0.35, 50);
+  const lengthMin = -halfLength+wallInsetZ;
+  const lengthMax =  halfLength-wallInsetZ;
+  const localTopY = p.octRadius+dH;
+
+  const activeShaftCount = Math.min(3, p.numShafts);
+  const laneWidth = Math.max((activeShaftCount-1)*p.spacingX+p.spacingX*0.75, p.spacingX*1.4);
+  const shiftX = dX-100;
+  const spawnMinX = Math.max(widthMin, Math.min(widthMax, widthMin+shiftX));
+  const spawnMaxX = Math.max(spawnMinX, Math.min(widthMax, widthMin+laneWidth+shiftX));
+
+  const feederMatrix = feederGroup.matrixWorld.clone();
+  const spawnLocal = new THREE.Vector3();
+  const spawnWorld = new THREE.Vector3();
+
+  // ─ 공통 스폰 함수
+  function spawnOne(isSoil, minR, maxR){
+    spawnLocal.set(
+      THREE.MathUtils.lerp(spawnMinX, spawnMaxX, Math.random()),
+      localTopY + Math.random()*20,
+      THREE.MathUtils.lerp(lengthMin, lengthMax, Math.random())
+    ).applyMatrix4(feederMatrix);
+    spawnWorld.copy(spawnLocal);
+    const px=spawnWorld.x, py=spawnWorld.y, pz=spawnWorld.z;
+
+    // 크기: 지수분포로 자연스럽게 (작은 입자가 더 많음)
+    const t = Math.pow(Math.random(), 1.8); // 지수 편향
+    const r = Math.max(0.5, minR + t*(maxR-minR));
+
+    let geo, mesh;
+    if(isSoil){
+      geo = makeSoilGeometry(r);
+      mesh = new THREE.Mesh(geo, matSoil.clone());
+      const soilTypes=[[0.07,0.55,0.28],[0.05,0.50,0.24],[0.08,0.40,0.32],[0.06,0.60,0.20]];
+      const sc=soilTypes[Math.floor(Math.random()*soilTypes.length)];
+      mesh.material.color.setHSL(sc[0]+Math.random()*0.02, sc[1], sc[2]+Math.random()*0.06);
+    } else {
+      geo = makeRockGeometry(r);
+      mesh = new THREE.Mesh(geo, matRock.clone());
+      const rockTypes=[
+        {h:0.60,s:0.08,l:0.52},{h:0.60,s:0.05,l:0.28},
+        {h:0.07,s:0.30,l:0.48},{h:0.55,s:0.12,l:0.42},{h:0.04,s:0.25,l:0.38}
+      ];
+      const rc=rockTypes[Math.floor(Math.random()*rockTypes.length)];
+      mesh.material.color.setHSL(rc.h+Math.random()*0.02, rc.s, rc.l+Math.random()*0.08);
+    }
+    mesh.position.set(px,py,pz);
+    mesh.rotation.set(Math.random()*Math.PI*2,Math.random()*Math.PI*2,Math.random()*Math.PI*2);
+    mesh.castShadow=false;
+    mesh.userData.origColor=mesh.material.color.getHex();
+    particleGroup.add(mesh); particleMeshes.push(mesh);
+
+    const vol_cm3=(4/3)*Math.PI*(r/10)**3;
+    const density=isSoil?1.6:2.7;
+    const mass=Math.max(0.5, vol_cm3*density);
+    const bBody=new CANNON.Body({mass, shape:new CANNON.Sphere(r)});
+    bBody.position.set(px,py,pz);
+    bBody.velocity.set(0,-30,0);
+    // 암석: 무겁고 둔함 - 충돌 후 거의 안 튀고 그 자리에 빠르게 정착
+    bBody.linearDamping  = isSoil ? 0.55 : 0.82;
+    bBody.angularDamping = isSoil ? 0.65 : 0.93;
+    bBody.material = isSoil?soilPhysMat:rockPhysMat;
+    bBody.allowSleep=true; bBody.sleepSpeedLimit=12; bBody.sleepTimeLimit=0.6;
+    world.addBody(bBody); particleBodies.push(bBody); particleStates.push(makeParticleState());
+  }
+
+  // ─ 볼트/철근
+  if(type==='bolt'||type==='rebar'){
+    for(let i=0;i<boltRebarCount;i++){
+      spawnLocal.set(
+        THREE.MathUtils.lerp(spawnMinX,spawnMaxX,Math.random()),
+        localTopY+Math.random()*20,
+        THREE.MathUtils.lerp(lengthMin,lengthMax,Math.random())
+      ).applyMatrix4(feederMatrix);
+      spawnWorld.copy(spawnLocal);
+      const px=spawnWorld.x,py=spawnWorld.y,pz=spawnWorld.z;
+      if(type==='bolt'){
+        const diam=[10,12,16,20,24,30][Math.floor(Math.random()*6)];
+        const bGroup=makeBoltGeometry(diam);
+        bGroup.position.set(px,py,pz);
+        bGroup.rotation.set(Math.random()*Math.PI,Math.random()*Math.PI,Math.random()*Math.PI);
+        particleGroup.add(bGroup); particleMeshes.push(bGroup);
+        const bBody=new CANNON.Body({mass:0.5+diam*0.05,shape:new CANNON.Sphere(diam)});
+        bBody.position.set(px,py,pz); bBody.velocity.set(0,-30,0);
+        bBody.linearDamping=0.7; bBody.angularDamping=0.8;
+        world.addBody(bBody); particleBodies.push(bBody); particleStates.push(makeParticleState());
+      } else {
+        const geo=makeRebarGeometry();
+        const mesh=new THREE.Mesh(geo,matRebar.clone());
+        mesh.position.set(px,py,pz);
+        mesh.rotation.set(Math.random()*Math.PI,Math.random()*Math.PI,Math.random()*Math.PI);
+        particleGroup.add(mesh); particleMeshes.push(mesh);
+        const rebarLen=200+Math.random()*300;
+        const rb=new CANNON.Body({mass:740,shape:new CANNON.Cylinder(10,10,rebarLen,8)});
+        rb.position.set(px,py,pz);
+        rb.quaternion.setFromEuler(mesh.rotation.x,mesh.rotation.y,mesh.rotation.z);
+        rb.velocity.set(0,-30,0); rb.linearDamping=0.75; rb.angularDamping=0.90;
+        rb.allowSleep=true; rb.sleepSpeedLimit=12; rb.sleepTimeLimit=0.6;
+        world.addBody(rb); particleBodies.push(rb); particleStates.push(makeParticleState());
+      }
+    }
+    classifyParticles(); return;
+  }
+
+  // ─ 토사 스폰
+  for(let i=0;i<soilCount;i++) spawnOne(true,  soilMinR, soilMaxR);
+  // ─ 암석 스폰
+  for(let i=0;i<rockCount;i++) spawnOne(false, rockMinR, rockMaxR);
+
+  classifyParticles();
+};
+
+// 하위 호환용
+window.addSoilParticles=window.addParticles;
+window.addRubbleParticles=function(){
+  document.getElementById('particleTypeSelect').value='rock';
+  document.getElementById('soilMinNum').value=40;
+  document.getElementById('soilMaxNum').value=80;
+  document.getElementById('soilCountNum').value=3;
+  window.addParticles();
+};
+
+window.clearParticles=function(){
+  particleMeshes.forEach(m=>{
+    if(m.isGroup){m.children.forEach(c=>{if(c.geometry)c.geometry.dispose();});particleGroup.remove(m);}
+    else{if(m.geometry)m.geometry.dispose();particleGroup.remove(m);}
+  });
+  particleBodies.forEach(b=>world.removeBody(b));
+  particleMeshes=[];particleBodies=[];particleStates=[];
+  classifyParticles();
+};
+
+window.toggleRotationDir=function(){
+  rotationDir*=-1;
+  document.getElementById('rotDirText').textContent=rotationDir===1?'정회전':'역회전';
+  rebuildFeeder();
+};
+
+// ===== 투입 종류 변경 시 UI 토글 =====
+document.getElementById('particleTypeSelect').addEventListener('change', function(){
+  const v = this.value;
+  const row = document.getElementById('sizeControlRow');
+  row.style.display = (v==='bolt'||v==='rebar') ? 'none' : 'flex';
+});
+
+// ===== 슬라이더 바인딩 =====
+function setupBinding(sId,nId,key,rebuild=true){
+  const sl=document.getElementById(sId),nm=document.getElementById(nId);
+  sl.addEventListener('input',()=>{p[key]=Number(sl.value);nm.value=p[key];});
+  if(rebuild)sl.addEventListener('change',()=>rebuildFeeder());
+  nm.addEventListener('change',()=>{
+    let v=Math.max(Number(sl.min),Math.min(Number(sl.max),Number(nm.value)));
+    p[key]=v;sl.value=v;nm.value=v;if(rebuild)rebuildFeeder();
+  });
+}
+setupBinding('spacingSlider','spacingNum','spacingX');
+setupBinding('rpmSlider','rpmNum','rpm',false);
+setupBinding('slopeSlider','slopeNum','slopeAngle');
+setupBinding('octSizeSlider','octSizeNum','octRadius');
+setupBinding('ellipseMajorSlider','ellipseMajorNum','ellipseMajor');
+setupBinding('ellipseMinorSlider','ellipseMinorNum','ellipseMinor');
+setupBinding('camsPerShaftSlider','camsPerShaftNum','camsPerShaft');
+setupBinding('camThicknessSlider','camThicknessNum','camThickness');
+setupBinding('camSpacingZSlider','camSpacingZNum','camSpacingZ');
+setupBinding('shaftLengthSlider','shaftLengthNum','shaftLength');
+setupBinding('phaseSlider','phaseNum','phaseDiffDeg');
+setupBinding('numShaftsSlider','numShaftsNum','numShafts');
+setupBinding('zigzagSlider','zigzagNum','zigzagPercent');
+
+// ===== 카메라 뷰 =====
+window.setView=function(v){
+  const box=new THREE.Box3().setFromObject(feederGroup);
+  const center=box.getCenter(new THREE.Vector3());
+  const size=box.getSize(new THREE.Vector3()).length()||2000;
+  const d=size*0.85;
+  controls.target.copy(center);camera.up.set(0,1,0);
+  if(v==='iso')camera.position.set(center.x+d*0.7,center.y+d*0.6,center.z+d*0.7);
+  else if(v==='top'){camera.position.set(center.x,center.y+d,center.z);camera.up.set(0,0,-1);}
+  else if(v==='front')camera.position.set(center.x,center.y,center.z+d);
+  else if(v==='right')camera.position.set(center.x+d,center.y,center.z);
+  controls.update();
+};
+
+// ===== Play/Pause =====
+const playBtn=document.getElementById('playPauseBtn');
+playBtn.addEventListener('click',()=>{
+  isRunning=!isRunning;
+  playBtn.textContent=isRunning?'일시정지':'재생';
+});
+
+// substeps는 animate 루프에서 입자 수 기반으로 동적 계산
+
+// ===== Z반송력: DEM 제거, 단순 힘만 ─────────────────────────────
+// Cannon.js Kinematic body 한계를 우회하되 튕김 없이 구현:
+// - 캠/샤프트 위에 얹힌 입자에만 약한 Z방향 힘 부여
+// - 반발/마찰은 ContactMaterial에 완전 위임 (restitution 거의 0)
+// - 속도 상한 클램프로 튀는 입자 억제
+
+const _pA2 = new THREE.Vector3();
+const _oversizeLocal = new THREE.Vector3();
+
+function getParticleNominalRadius(body){
+  const shape = body.shapes[0];
+  if(!shape) return 10;
+  if(typeof shape.radius === 'number') return shape.radius;
+  if(typeof shape.radiusTop === 'number') return shape.radiusTop;
+  return 10;
+}
+
+function makeParticleState(){
+  // cls: 'active' | 'passed' | 'forward'
+  return {cls:'active', released:false, stuckTimer:0};
+}
+
+function getLocalShaftRadius(shaftIndex, localZ){
+  const shaftRadius = Math.max(p.ellipseMajor, p.ellipseMinor);
+  let radius = shaftRadius;
+  const offsetZ = (shaftIndex % 2 === 1) ? p.camSpacingZ * (p.zigzagPercent / 100) : 0;
+  const startZ = -(p.camsPerShaft - 1) * p.camSpacingZ / 2 + offsetZ;
+
+  for(let j=0;j<p.camsPerShaft;j++){
+    const camCenterZ = startZ + j * p.camSpacingZ;
+    if(Math.abs(localZ - camCenterZ) <= p.camThickness * 0.5){
+      radius = Math.max(radius, p.octRadius);
+      break;
+    }
+  }
+  return radius;
+}
+
+function getGapAt(localX, localZ){
+  if(p.numShafts < 2) return Infinity;
+  const clampedX = THREE.MathUtils.clamp(localX, 0, (p.numShafts - 1) * p.spacingX - 1e-6);
+  const pairIndex = THREE.MathUtils.clamp(Math.floor(clampedX / p.spacingX), 0, p.numShafts - 2);
+  const leftRadius = getLocalShaftRadius(pairIndex, localZ);
+  const rightRadius = getLocalShaftRadius(pairIndex + 1, localZ);
+  return Math.max(0, p.spacingX - leftRadius - rightRadius);
+}
+
+// ===== 과사이즈 입자 지지 (Spring DEM) =====
+// 틈새보다 큰 입자는 캠/샤프트 위에 얹혀 있어야 함
+// 지지 기준: 샤프트 표면 + 입자 반경 = localY 지지선
+// 스프링 힘으로 구현 → 경직/진동 없이 부드럽게
+function preventOversizeDrop(dt){
+  if(particleBodies.length===0) return;
+
+  feederGroup.updateMatrixWorld(true);
+  const worldToLocal = feederGroup.matrixWorld.clone().invert();
+  const localToWorld = feederGroup.matrixWorld;
+  const maxX = (p.numShafts - 1) * p.spacingX + p.octRadius;
+  const minX = -p.octRadius;
+  const halfZ = p.shaftLength * 0.5;
+
+  for(let i=0; i<particleBodies.length; i++){
+    const pb = particleBodies[i];
+    const state = particleStates[i];
+    if(state?.released || pb.sleepState === CANNON.Body.SLEEPING) continue;
+
+    const r = getParticleNominalRadius(pb);
+    const diam = r * 2;
+
+    _oversizeLocal.set(pb.position.x, pb.position.y, pb.position.z).applyMatrix4(worldToLocal);
+    const insideWidth  = _oversizeLocal.x >= minX && _oversizeLocal.x <= maxX;
+    const insideLength = Math.abs(_oversizeLocal.z) <= halfZ + p.camSpacingZ * 0.5;
+    if(!insideWidth || !insideLength) continue;
+
+    const gap = getGapAt(_oversizeLocal.x, _oversizeLocal.z);
+    if(diam <= gap * 0.95) continue; // 통과 가능 크기는 건드리지 않음
+
+    // ★ 정확한 지지 높이: Z위치에 따라 캠구간/샤프트구간 구분
+    const pairIdx = THREE.MathUtils.clamp(Math.floor(_oversizeLocal.x / p.spacingX), 0, p.numShafts-2);
+    const offsetZ  = (pairIdx % 2 === 1) ? p.camSpacingZ*(p.zigzagPercent/100) : 0;
+    const startZ   = -(p.camsPerShaft-1)*p.camSpacingZ/2 + offsetZ;
+    let inCam = false;
+    for(let j=0;j<p.camsPerShaft;j++){
+      if(Math.abs(_oversizeLocal.z - (startZ+j*p.camSpacingZ)) <= p.camThickness*0.55){ inCam=true; break; }
+    }
+    // 지지 표면 높이 (로컬): 캠구간 = octRadius, 샤프트구간 = ellipseMinor
+    const surfaceLocalY = inCam ? p.octRadius : p.ellipseMinor;
+    // 입자 중심이 있어야 할 최소 높이
+    const supportLocalY = surfaceLocalY + r * 0.85;
+
+    const pen = supportLocalY - _oversizeLocal.y; // 양수 = 아래로 침투한 깊이
+    if(pen <= 0) continue;
+
+    // ★ 스프링-댐퍼 힘 (DEM 표준)
+    const ks = 180;  // 스프링 계수
+    const kd = 0.65; // 댐퍼 계수
+    const springF = Math.min(pen * ks * pb.mass, pb.mass * 9810 * 4);
+    const dampF   = kd * Math.max(0, -pb.velocity.y) * pb.mass * 60;
+    pb.force.y += springF + dampF;
+
+    // 침투가 깊으면 위치도 살짝 보정 (수렴 가속)
+    if(pen > r * 0.3){
+      const target = new THREE.Vector3(_oversizeLocal.x, supportLocalY, _oversizeLocal.z)
+                       .applyMatrix4(localToWorld);
+      pb.position.y += (target.y - pb.position.y) * 0.25;
+      if(pb.velocity.y < 0) pb.velocity.y *= 0.4;
+    }
+  }
+}
+
+// ===== 반송력 (Transport Force) =====
+function applyTransportForce(dt){
+  if(particleBodies.length===0) return;
+
+  feederGroup.updateMatrixWorld(true);
+  const worldToLocal = feederGroup.matrixWorld.clone().invert();
+  const fBox = new THREE.Box3().setFromObject(feederGroup);
+  fBox.expandByScalar(p.octRadius * 3);
+
+  const flowSignX = rotationDir === -1 ? 1 : -1;
+  const camSurface = (p.rpm/60)*2*Math.PI*p.octRadius;
+  const targetVx   = flowSignX * camSurface * 0.18; // 이송효율 18%
+
+  const _lp = new THREE.Vector3();
+
+  for(let i=0; i<particleBodies.length; i++){
+    const pb = particleBodies[i];
+    const state = particleStates[i];
+    if(state?.released) continue;
+    if(pb.sleepState === CANNON.Body.SLEEPING) continue;
+
+    _pA2.set(pb.position.x, pb.position.y, pb.position.z);
+    if(!fBox.containsPoint(_pA2)) continue;
+
+    _lp.set(pb.position.x, pb.position.y, pb.position.z).applyMatrix4(worldToLocal);
+    const maxX = (p.numShafts-1)*p.spacingX + p.octRadius;
+    const minX = -p.octRadius;
+    const halfZ = p.shaftLength*0.5;
+
+    if(_lp.x < minX-p.octRadius*0.5 || _lp.x > maxX+p.octRadius*0.5) continue;
+    if(Math.abs(_lp.z) > halfZ+p.camSpacingZ) continue;
+    if(_lp.y < -p.octRadius*2.5 || _lp.y > p.octRadius*3.5) continue;
+
+    // 수평 속도 상한
+    const hs2 = pb.velocity.x**2 + pb.velocity.z**2;
+    if(hs2 > 500*500){ const sc=500/Math.sqrt(hs2); pb.velocity.x*=sc; pb.velocity.z*=sc; }
+    // 상방향 속도 상한: 암석은 낮게, 토사는 약간 높게
+    const isRock = (pb.material === rockPhysMat);
+    const upCap = isRock ? 120 : 280;
+    if(pb.velocity.y > upCap) pb.velocity.y = upCap;
+    // 암석 추가 수평 감쇠: 피더 위에서도 무겁게 움직임
+    if(isRock){
+      pb.velocity.x *= 0.985;
+      pb.velocity.z *= 0.985;
+    }
+
+    // 비례 반송력
+    const dvx = targetVx - pb.velocity.x;
+    if(flowSignX*dvx > 0)
+      pb.force.x += THREE.MathUtils.clamp(pb.mass*dvx*8, -pb.mass*1500, pb.mass*1500);
+    pb.force.z -= pb.velocity.z * pb.mass * 0.5;
+  }
+}
+
+const _bodyPrevPos = new THREE.Vector3();
+const _bodyPrevQuat = new THREE.Quaternion();
+const _bodyCurPos = new THREE.Vector3();
+const _bodyCurQuat = new THREE.Quaternion();
+const _bodyDeltaQuat = new THREE.Quaternion();
+const _bodyAxis = new THREE.Vector3();
+const _bodyPrevQuatInv = new THREE.Quaternion();
+
+function updateKinematicFeederBodies(dt){
+  if(dt<=0) return;
+
+  feederGroup.updateMatrixWorld(true);
+
+  feederBodies.forEach(fb=>{
+    const body = fb.body;
+
+    _bodyPrevPos.set(body.position.x, body.position.y, body.position.z);
+    _bodyPrevQuat.set(body.quaternion.x, body.quaternion.y, body.quaternion.z, body.quaternion.w);
+
+    fb.mesh.getWorldPosition(_bodyCurPos);
+    fb.mesh.getWorldQuaternion(_bodyCurQuat);
+
+    body.position.set(_bodyCurPos.x, _bodyCurPos.y, _bodyCurPos.z);
+    body.quaternion.set(_bodyCurQuat.x, _bodyCurQuat.y, _bodyCurQuat.z, _bodyCurQuat.w);
+
+    body.velocity.set(
+      (_bodyCurPos.x - _bodyPrevPos.x) / dt,
+      (_bodyCurPos.y - _bodyPrevPos.y) / dt,
+      (_bodyCurPos.z - _bodyPrevPos.z) / dt
+    );
+
+    _bodyPrevQuatInv.copy(_bodyPrevQuat).invert();
+    _bodyDeltaQuat.copy(_bodyCurQuat).multiply(_bodyPrevQuatInv);
+    if(_bodyDeltaQuat.w > 1 || _bodyDeltaQuat.w < -1) _bodyDeltaQuat.normalize();
+
+    const angle = 2 * Math.acos(THREE.MathUtils.clamp(_bodyDeltaQuat.w, -1, 1));
+    const sinHalf = Math.sqrt(Math.max(1 - _bodyDeltaQuat.w * _bodyDeltaQuat.w, 0));
+
+    if(sinHalf < 1e-4 || angle < 1e-4){
+      body.angularVelocity.set(0,0,0);
+      return;
+    }
+
+    _bodyAxis.set(
+      _bodyDeltaQuat.x / sinHalf,
+      _bodyDeltaQuat.y / sinHalf,
+      _bodyDeltaQuat.z / sinHalf
+    );
+
+    body.angularVelocity.set(
+      _bodyAxis.x * (angle / dt),
+      _bodyAxis.y * (angle / dt),
+      _bodyAxis.z * (angle / dt)
+    );
+  });
+}
+
+// ===== 끼임 감지 =====
+let jammedParticles = new Set();
+let jamCheckTimer = 0;
+// 끼임: 힘이 계속 가해지는데 이동이 거의 없는 입자
+// → 해당 입자를 오렌지색으로 표시하고 isRunning=false로 정지
+function detectJam(){
+  jamCheckTimer++;
+  if(jamCheckTimer % 30 !== 0) return; // 0.5초마다 체크
+
+  let newJammed = new Set();
+  const feederBox = new THREE.Box3().setFromObject(feederGroup);
+
+  for(let i=0;i<particleBodies.length;i++){
+    const pb = particleBodies[i];
+    const spd = Math.sqrt(pb.velocity.x**2+pb.velocity.y**2+pb.velocity.z**2);
+    const frc = Math.sqrt(pb.force.x**2+pb.force.y**2+pb.force.z**2);
+    const pPos = new THREE.Vector3(pb.position.x,pb.position.y,pb.position.z);
+    if(particleStates[i]?.frozen) continue;
+
+    // 피더 위에 있고, 큰 힘이 가해지는데 속도가 거의 0 → 끼임
+    if(feederBox.containsPoint(pPos) && frc > 5000 && spd < 20){
+      newJammed.add(i);
+      // 메쉬 오렌지색 표시
+      const m = particleMeshes[i];
+      if(m && m.material && !m.isGroup) m.material.color.set(0xff6600);
+    } else {
+      // 끼임 해제 → 원래 색 복구
+      if(jammedParticles.has(i)){
+        const m = particleMeshes[i];
+        if(m && m.material && !m.isGroup) m.material.color.set(m.userData.origColor||0x8B6534);
+      }
+    }
+  }
+
+  const prevCount = jammedParticles.size;
+  jammedParticles = newJammed;
+
+  // 끼임 입자가 5개 이상이면 경고 + 자동 정지
+  if(newJammed.size >= 5 && prevCount < 5){
+    isRunning = false;
+    document.getElementById('playPauseBtn').textContent = '▶ 재생 (끼임 감지됨)';
+    document.getElementById('playPauseBtn').style.background = '#b45309';
+    const st = document.getElementById('colStatus');
+    st.textContent = `⚠ 끼임 감지! ${newJammed.size}개 입자`;
+    st.style.background = '#92400e';
+  } else if(newJammed.size === 0 && isRunning){
+    const btn = document.getElementById('playPauseBtn');
+    if(btn.style.background === 'rgb(180, 83, 9)'){
+      btn.style.background='';
+      btn.textContent='일시정지';
+    }
+  }
+}
+
+// ===== 애니메이션 루프 =====
+rebuildFeeder();
+setView('iso');
+
+const clock=new THREE.Clock();
+let fpsTime=0, fpsCount=0, fpsDisplay=0;
+const perfInfo=document.getElementById('perfInfo');
+
+function animate(){
+  requestAnimationFrame(animate);
+  const delta=Math.min(clock.getDelta(), 0.033); // 최대 33ms (30fps 하한)
+
+  fpsTime+=delta;fpsCount++;
+  if(fpsTime>=0.5){fpsDisplay=Math.round(fpsCount/fpsTime);fpsTime=0;fpsCount=0;}
+  const gpuLabel = window._gpuName ? (window._gpuHW ? '🟢 GPU' : '🔴 SW') : '?';
+  perfInfo.textContent=`입자: ${particleBodies.length} | FPS: ${fpsDisplay} | ${gpuLabel}: ${(window._gpuName||'').slice(0,28)}`;
+
+  if(isRunning){
+    const angleDelta=(p.rpm/60)*Math.PI*2*delta*rotationDir;
+    rotatingAxes.forEach(ax=>ax.rotation.z+=angleDelta);
+
+    // ★ 경사 벨트 스트라이프 이동
+    const beltSpeed = 350;
+    conveyorBeltMeshes.forEach(o=>{
+      if(!o.isStripe) return;
+      const {mesh,dir,rotZ,slant,cvCX,cvCY} = o;
+      if(!slant) return;
+      if(o._lx===undefined) o._lx = mesh.userData._lx0||0;
+      o._lx += dir*beltSpeed*delta;
+      if(o._lx > slant*0.5)  o._lx -= slant;
+      if(o._lx < -slant*0.5) o._lx += slant;
+      mesh.position.x = cvCX + o._lx*Math.cos(rotZ);
+      mesh.position.y = cvCY + o._lx*Math.sin(rotZ);
+    });
+
+    // ★ forward 입자 수평 컨베이어 이송력
+    if(conveyorBodies.length > 0){
+      const cs = conveyorBodies[conveyorBodies.length-1];
+      const convSign = rotationDir===-1?1:-1;
+      const bvx = convSign * beltSpeed;  // 수평 이송
+      for(let i=0;i<particleBodies.length;i++){
+        const pb=particleBodies[i]; const st=particleStates[i];
+        if(!st||st.cls!=='forward') continue;
+        if(pb.sleepState===CANNON.Body.SLEEPING) pb.wakeUp();
+        // 컨베이어 높이 근처 입자에만 이송력
+        const dy=Math.abs(pb.position.y - cs.position.y);
+        if(dy < 400){
+          const dvx=bvx-pb.velocity.x;
+          if(convSign*dvx>0) pb.force.x+=THREE.MathUtils.clamp(pb.mass*dvx*7,-pb.mass*1800,pb.mass*1800);
+          // 수평이므로 Y 힘은 없음 (중력만 작용)
+        }
+      }
+    }
+
+    // ★★ 바닥 통과 방지: released 입자 낙하속도 상한 클램프
+    const floorSurf = catchFloorBody
+      ? catchFloorBody.position.y + catchFloorBody.shapes[0].halfExtents.y : -1900;
+    for(let i=0;i<particleBodies.length;i++){
+      const st=particleStates[i]; if(!st||!st.released) continue;
+      const pb=particleBodies[i];
+      if(pb.velocity.y < -1200) pb.velocity.y=-1200;
+      if(pb.position.y < floorSurf+600){ pb.velocity.x*=0.90; pb.velocity.z*=0.90; }
+    }
+
+    updateKinematicFeederBodies(delta);
+    applyTransportForce(delta);
+    preventOversizeDrop(delta);
+
+    // ★ substep: 입자 많을수록 정밀도 낮춰 성능 확보
+    const substeps = particleBodies.length > 400 ? 3 : particleBodies.length > 150 ? 5 : 8;
+    world.step(1/60, delta, substeps);
+
+    // mesh 동기화 (sleep 포함 모두 동기화 - sleep 상태는 위치 고정됨)
+    for(let i=0;i<particleBodies.length;i++){
+      particleMeshes[i].position.copy(particleBodies[i].position);
+      particleMeshes[i].quaternion.copy(particleBodies[i].quaternion);
+    }
+
+    detectJam();
+    classifyParticles();
+
+    // 바닥 아래로 떨어진 입자 제거
+    const killY = catchFloorBody ? catchFloorBody.position.y - 600 : -2900;
+    for(let i=particleBodies.length-1;i>=0;i--){
+      if(particleBodies[i].position.y < killY){
+        world.removeBody(particleBodies[i]);
+        const m=particleMeshes[i];
+        if(m.isGroup){m.children.forEach(c=>{if(c.geometry)c.geometry.dispose();});particleGroup.remove(m);}
+        else{if(m.geometry)m.geometry.dispose();particleGroup.remove(m);}
+        particleBodies.splice(i,1);particleMeshes.splice(i,1);particleStates.splice(i,1);
+      }
+    }
+  }
+
+  highlightInterference();
+  controls.update();
+  renderer.render(scene,camera);
+}
+animate();
+</script>
+</body>
+</html>
